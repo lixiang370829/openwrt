@@ -1,0 +1,13 @@
+echo "ALIENTEK i.MX6ULL Mini OpenWrt boot script"
+
+setenv console "console=ttymxc0,115200"
+setenv mmcdev 0
+setenv mmcrootpart 2
+setenv loadaddr 0x82000000
+
+mmc dev ${mmcdev}
+part uuid mmc ${mmcdev}:${mmcrootpart} uuid
+setenv bootargs "${console} root=PARTUUID=${uuid} rw rootwait"
+
+load mmc ${mmcdev}:1 ${loadaddr} /uImage
+bootm ${loadaddr}

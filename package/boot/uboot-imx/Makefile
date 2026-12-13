@@ -36,6 +36,14 @@ define U-Boot/mx6cuboxi
   BUILD_DEVICES:=solidrun_cubox-i
 endef
 
+define U-Boot/mx6ull_alientek_mini
+  NAME:=ALIENTEK i.MX6ULL Mini
+  UBOOT_IMAGE:=u-boot-dtb.imx
+  UBOOT_MAKE_FLAGS+=u-boot-dtb.imx
+  BUILD_SUBTARGET:=cortexa7
+  BUILD_DEVICES:=alientek_imx6ull-mini
+endef
+
 define U-Boot/pico-pi-imx7d
   NAME:=TechNexion PICO-PI-IMX7D
   UBOOT_IMAGE:=SPL u-boot-dtb.img
@@ -53,6 +61,7 @@ endef
 UBOOT_TARGETS := \
 	apalis_imx6 \
 	mx6cuboxi \
+	mx6ull_alientek_mini \
 	pico-pi-imx7d \
 	wandboard
 

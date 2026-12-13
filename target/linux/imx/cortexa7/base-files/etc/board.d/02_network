@@ -5,6 +5,7 @@ board=$(board_name)
 board_config_update
 
 case "$board" in
+alientek,imx6ull-mini|\
 technexion,imx7d-pico-pi)
 	ucidef_set_interface_lan "eth0"
 	;;
