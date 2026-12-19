@@ -664,3 +664,26 @@ define KernelPackage/iio-ti-am335x-adc/description
 endef
 
 $(eval $(call KernelPackage,iio-ti-am335x-adc))
+
+
+define KernelPackage/iio-inv-mpu6050-i2c
+  TITLE:=InvenSense MPU6050 6-axis IMU driver (I2C)
+  DEPENDS:=+kmod-i2c-core +kmod-i2c-mux +kmod-regmap-i2c +kmod-industrialio-triggered-buffer
+  KCONFIG:= \
+	CONFIG_IIO_INV_SENSORS_TIMESTAMP \
+	CONFIG_INV_MPU6050_IIO \
+	CONFIG_INV_MPU6050_I2C
+  FILES:= \
+	$(LINUX_DIR)/drivers/iio/common/inv_sensors/inv_sensors_timestamp.ko \
+	$(LINUX_DIR)/drivers/iio/imu/inv_mpu6050/inv-mpu6050.ko \
+	$(LINUX_DIR)/drivers/iio/imu/inv_mpu6050/inv-mpu6050-i2c.ko
+  AUTOLOAD:=$(call AutoProbe,inv_sensors_timestamp inv-mpu6050 inv-mpu6050-i2c)
+  $(call AddDepends/iio)
+endef
+
+define KernelPackage/iio-inv-mpu6050-i2c/description
+ Support for InvenSense MPU6050/6500/9150/9250 6-axis IMU
+ connected via I2C.
+endef
+
+$(eval $(call KernelPackage,iio-inv-mpu6050-i2c))

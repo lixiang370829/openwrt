@@ -112,6 +112,13 @@
 	pinctrl-names = "default";
 	pinctrl-0 = <&pinctrl_i2c1>;
 	status = "okay";
+
+	mpu6050@68 {
+		compatible = "invensense,mpu6050";
+		reg = <0x68>;
+		vdd-supply = <&reg_vcc_3v3>;
+		vddio-supply = <&reg_vcc_3v3>;
+	};
 };
 
 &i2c2 {
