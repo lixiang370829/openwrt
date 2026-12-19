@@ -128,6 +128,31 @@
 	status = "okay";
 };
 
+&ecspi3 {
+	fsl,spi-num-chipselects = <1>;
+	cs-gpios = <&gpio1 20 GPIO_ACTIVE_LOW>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_ecspi3>;
+	status = "okay";
+
+	st7789v@0 {
+		compatible = "sitronix,st7789v";
+		reg = <0>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_st7789v>;
+		spi-max-frequency = <24000000>;
+		width = <240>;
+		height = <240>;
+		buswidth = <8>;
+		fps = <30>;
+		rotate = <0>;
+		dc-gpios = <&gpio1 1 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio1 2 GPIO_ACTIVE_LOW>;
+		led-gpios = <&gpio1 4 GPIO_ACTIVE_HIGH>;
+		status = "okay";
+	};
+};
+
 &fec2 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&pinctrl_enet2 &pinctrl_enet2_reset>;
@@ -266,6 +291,23 @@
 		fsl,pins = <
 			MX6UL_PAD_UART5_TX_DATA__I2C2_SCL	0x4001b8b0
 			MX6UL_PAD_UART5_RX_DATA__I2C2_SDA	0x4001b8b0
+		>;
+	};
+
+	pinctrl_ecspi3: ecspi3grp {
+		fsl,pins = <
+			MX6UL_PAD_UART2_RX_DATA__ECSPI3_SCLK	0x10b1
+			MX6UL_PAD_UART2_CTS_B__ECSPI3_MOSI	0x10b1
+			MX6UL_PAD_UART2_RTS_B__ECSPI3_MISO	0x10b1
+			MX6UL_PAD_UART2_TX_DATA__GPIO1_IO20	0x10b0
+		>;
+	};
+
+	pinctrl_st7789v: st7789vgrp {
+		fsl,pins = <
+			MX6UL_PAD_GPIO1_IO01__GPIO1_IO01	0x10b0
+			MX6UL_PAD_GPIO1_IO02__GPIO1_IO02	0x10b0
+			MX6UL_PAD_GPIO1_IO04__GPIO1_IO04	0x10b0
 		>;
 	};
 
