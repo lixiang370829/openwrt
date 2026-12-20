@@ -1,6 +1,6 @@
 # 正点原子 I.MX6ULL Mini（OpenWrt 25.12）外设驱动适配与实战项目总结
 
-> **文档说明**：本文档基于已完成 NAND 独立启动的 **ALIENTEK i.MX6ULL Mini + OpenWrt 25.12（Linux 6.12.120）** 基础系统（详见 [imx6ull_porting.md](./imx6ull_porting.md)），完整记录 **MPU6050 六轴传感器**、**1.54 寸 240×240 ST7789V SPI 彩屏** 的内核驱动适配、设备树配置、编译升级与实机验证过程，以及基于两者构建的 **电子水平仪（`spirit-level`）**、**博朗风格桌面信息监控屏（`desk-monitor`）** 和 **复古荧光绿 3D 姿态立方体（`cube3d`）** 三个标准 OpenWrt 软件包的实现与编译验收全过程。
+> **文档说明**：本文档基于已完成 NAND 独立启动的 **ALIENTEK i.MX6ULL Mini + OpenWrt 25.12（Linux 6.12.120）** 基础系统（详见 [imx6ull_porting.md](./imx6ull_porting.md)），完整记录 **MPU6050 六轴传感器**、**1.54 寸 240×240 ST7789V SPI 彩屏** 的内核驱动适配、设备树配置、编译升级与实机验证过程，以及基于它们与板载 `KEY0` 构建的 **电子水平仪（`spirit-level`）**、**博朗风格桌面信息监控屏（`desk-monitor`）**、**复古荧光绿 3D 姿态立方体（`cube3d`）** 和 **星露谷物语风格 3D 恐龙跑酷游戏（`dino3d`）** 四个标准 OpenWrt 软件包的实现与编译验收全过程。
 
 ---
 
@@ -11,7 +11,8 @@
 ```mermaid
 flowchart LR
     MPU["MPU6050 6-Axis IMU<br/>(I2C1 @ 0x68)"] -->|I2C1 100kHz| K_IIO["Linux 6.12 IIO 驱动<br/>inv-mpu6050-i2c.ko"]
-    K_IIO -->|"/sys/bus/iio/devices/iio:device0/"| APPS["OpenWrt 用户态应用<br/>1. spirit_level<br/>2. desk_monitor<br/>3. cube3d"]
+    K_IIO -->|"/sys/bus/iio/devices/iio:device0/"| APPS["OpenWrt 用户态应用<br/>1. spirit_level<br/>2. desk_monitor<br/>3. cube3d<br/>4. dino3d"]
+    KEY0["板载 KEY0 / 蜂鸣器<br/>GPIO1_IO18 / GPIO5_IO01"] -->|"GPIO v2 cdev (/dev/gpiochip0)<br/>+ /sys/class/leds/alientek:beep"| APPS
     PROC["Linux 系统遥测<br/>/proc/net/dev, /proc/meminfo<br/>/proc/stat, getifaddrs()"] --> APPS
     APPS -->|"双缓冲整帧 pwrite()<br/>240x240 RGB565 (/dev/fb0)"| K_FB["Linux 6.12 FBTFT 驱动<br/>fb_st7789v.ko"]
     K_FB -->|"ECSPI3 24MHz (SPI Mode 0)"| TFT["1.54 寸 240x240 TFT<br/>ST7789V (8 针带 CS)"]
@@ -36,6 +37,8 @@ MPU6050 挂接在 `I2C1`（`i2c-0`），ST7789V 挂接在 `ECSPI3`（`spi2.0`）
 | **ST7789V** | `DC` | `P4-7`（`GPIO_1`） | `GPIO1_IO01` | 数据/命令切换 |
 | **ST7789V** | `RES` | `P4-9`（`GPIO_2`） | `GPIO1_IO02` | 硬件复位（低有效） |
 | **ST7789V** | `BLK` | `P4-10`（`GPIO_4`） | `GPIO1_IO04` | 背光控制（高电平亮，亦可直连 3.3V） |
+| **板载按键** | `KEY0` | 底板板载按键 | `GPIO1_IO18`（`UART1_CTS_B`） | 低电平有效，`dino3d` 运行期安全接管 |
+| **板载蜂鸣器** | `BEEP` | 底板有源蜂鸣器 | `GPIO5_IO01`（`SNVS_TAMPER1`） | `/sys/class/leds/alientek:beep`（可选音效） |
 
 ---
 
@@ -364,7 +367,55 @@ make package/utils/cube3d/compile CONFIG_PACKAGE_cube3d=m V=s
 
 ---
 
-## 六、Git 提交记录索引与一键复现指南
+## 六、实战项目 4：星露谷物语风格 3D 恐龙跑酷游戏（`dino3d`）
+
+> 对应 Git Commit：`4a2800b816` — `package/utils: add dino3d Stardew-style 3D dinosaur runner (ST7789V + KEY0)`
+
+### 1. 设计与技术实现
+- **软件包位置**：`package/utils/dino3d/`（`Makefile` + `src/dino3d.c`，安装路径 `/usr/bin/dino3d`）
+- **星露谷物语（Stardew Valley）3D 田园画面管线（~30~33 FPS）**：
+  - **四段式昼夜光影平滑插值**：清晨蓝天 → 午后暖阳 → 鹈鹕镇橘金日落 → 星空萤火虫夜晚（每约 220 分平滑流转，也可按 `t` 手动切换；日落/夜晚时路边农舍窗户自动点亮暖黄灯光，草地飘起发光萤火虫，天空出现闪烁星点与金色弯月）；
+  - **预计算 3D 透视地面扫描线**：启动时预计算 `g_row_z[y]` 与道路半宽 `g_row_road_hw[y]` 查找表，每帧快速渲染双层视差远山、飘动像素云、暖赭色农场土路与车辙、野花草地及远景大气雾化；
+  - **画家算法深度排序（Back-to-Front）**：将两侧 3D 木栅栏（立柱+透视横杆）、星露谷风松树/橡树/金秋枫树/樱花树/红顶谷仓、各类 3D 障碍物与主角恐龙统一按 Z 深度从远到近排序光栅化；
+  - **3D 像素风恐龙（Pepper Rex 配色）与丰富障碍物**：
+    - 主角采用 3/4 过肩视角体素拼接（翠绿体色 + 奶油腹色 + 橙色背棘 + 三节摆尾 + 交替奔跑双腿 + 眨眼动画 + 落地压缩/起跳拉伸 + 扬尘粒子 + 撞击晕眩 `X_X` 眼与旋转金星）；
+    - 随分数梯度解锁 **金黄草垛**、**红蘑菇苔藓树桩**、**粉花 3D 仙人掌**、**木箱大南瓜** 与 **高低空振翅乌鸦**，每个障碍均投射地面阴影便于 3D 测距；
+  - **木框羊皮纸 HUD 与高分持久化**：顶部显示历史最高分（自动持久化至 `/etc/dino3d.hi`）、当前分、昼夜图标、`KEY0` 实时按下指示灯以及每 100 分金色烟花祝贺。
+- **板载 `KEY0`（`GPIO1_IO18`）安全接管机制（核心避坑）**：
+  - **风险背景**：设备树 `imx6ull-alientek-mini.dts` 中 `KEY0` 默认挂接在 `gpio-keys`（`KEY_RESTART`），由 `kmod-gpio-button-hotplug` 驱动并触发 OpenWrt 的 `/etc/rc.button/reset`——直接按下 `KEY0` 短按会**重启系统**，长按 ≥5 秒会**恢复出厂设置**，同时内核会独占该 GPIO 引脚导致用户态无法申请。
+  - **运行时无痛接管方案**：
+    1. 启动时自动扫描 `/sys/bus/platform/drivers/gpio-keys/` 并向 `unbind` 写入设备名（`gpio-keys`），立刻停止复位热插拔事件并释放 `GPIO1_IO18`；
+    2. 通过 Linux 6.12 原生 **GPIO v2 字符设备接口**（`/dev/gpiochip0` line 18，`GPIO_V2_GET_LINE_IOCTL`，配置 `GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_ACTIVE_LOW`，并内置 `/sys/class/gpio/gpio18` 兜底与 15ms 软件消抖）轮询按键电平与边沿；
+    3. 按 `q` 或收到 `SIGINT`/`SIGTERM`/`SIGHUP` 退出时，关闭 GPIO 句柄并自动写回 `/sys/bus/platform/drivers/gpio-keys/bind`，无缝恢复原硬件复位键功能。
+  - **单键手感优化**：针对单按钮 `KEY0` 实现**可变跳高**（轻点低跳、按住 ≤180ms 持续加速高跳）、**120ms 落地预输入缓冲**、**60ms 土狼时间**以及可选板载蜂鸣器 SFX（`/sys/class/leds/alientek:beep/brightness`，默认静音，`-b` 或运行中按 `b` 开关）。
+
+### 2. 编译打包与运行验证
+
+```bash
+cd /home/lixiang/imx6ull/openwrt
+rm -f tmp/.packagedeps
+make package/utils/dino3d/compile CONFIG_PACKAGE_dino3d=m V=s
+```
+
+编译产出（`-O2 -Wall -Wextra` **零警告编译通过**）：
+- OpenWrt 软件包：`bin/packages/arm_cortex-a7_neon-vfpv4/base/dino3d-1.0-r1.apk`（**31 KB**）
+- 独立可执行文件：`/home/lixiang/imx6ull/dino3d`（**49 KB**，ARM hard-float musl ELF）
+
+上传运行与控制说明（**实机验收通过**）：
+```sh
+# 拷贝至开发板
+scp -O /home/lixiang/imx6ull/dino3d root@192.168.3.67:/usr/bin/dino3d
+
+# 在开发板运行（加 -b 开启蜂鸣器音效）
+chmod +x /usr/bin/dino3d
+dino3d
+# 控制：KEY0 开始/跳跃（轻按低跳、长按高跳）/重开
+# 串口辅助键：[Space/w] 跳跃 | [s] 速降/下蹲 | [t] 切换昼夜时段 | [b] 开关蜂鸣器 | [q]/Ctrl+C 安全退出并恢复 gpio-keys
+```
+
+---
+
+## 七、Git 提交记录索引与一键复现指南
 
 ### 1. 本阶段 Git 提交总览（分支 `alientek-imx6ull-mini`）
 
@@ -375,10 +426,11 @@ make package/utils/cube3d/compile CONFIG_PACKAGE_cube3d=m V=s
 | `921f59504d` | 应用包 | `package/utils/spirit-level/Makefile`<br/>`package/utils/spirit-level/src/spirit_level.c` | 240×240 实时电子水平仪 |
 | `343cfce966` | 应用包 | `package/utils/desk-monitor/Makefile`<br/>`package/utils/desk-monitor/src/desk_monitor.c` | 博朗风格 4 页桌面监控屏（倾斜切页） |
 | `2ddc37970b` | 应用包 | `package/utils/cube3d/Makefile`<br/>`package/utils/cube3d/src/cube3d.c` | 复古荧光绿 CRT 3D 姿态立方体 |
+| `4a2800b816` | 应用包 | `package/utils/dino3d/Makefile`<br/>`package/utils/dino3d/src/dino3d.c` | 星露谷物语风格 3D 恐龙跑酷游戏（ST7789V + KEY0） |
 
-### 2. 一键将全部驱动与三个应用编入固件
+### 2. 一键将全部驱动与四个应用编入固件
 
-若需在新固件中一次性预装全部驱动与三个演示程序（无需单独 `scp`）：
+若需在新固件中一次性预装全部驱动与四个演示程序（无需单独 `scp`）：
 
 ```bash
 cd /home/lixiang/imx6ull/openwrt
@@ -389,9 +441,10 @@ CONFIG_PACKAGE_kmod-fb-tft-st7789v=y
 CONFIG_PACKAGE_spirit-level=y
 CONFIG_PACKAGE_desk-monitor=y
 CONFIG_PACKAGE_cube3d=y
+CONFIG_PACKAGE_dino3d=y
 EOF
 make defconfig
 make -j8
 ```
 
-刷写或 `sysupgrade` 升级后，系统即自带 `/usr/bin/spirit_level`、`/usr/bin/desk_monitor`、`/usr/bin/cube3d`，随时可以直接运行或通过 `/etc/init.d/` 注册为开机自启服务。
+刷写或 `sysupgrade` 升级后，系统即自带 `/usr/bin/spirit_level`、`/usr/bin/desk_monitor`、`/usr/bin/cube3d`、`/usr/bin/dino3d`，随时可以直接运行或通过 `/etc/init.d/` 注册为开机自启服务。
