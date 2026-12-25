@@ -1,6 +1,6 @@
 # 正点原子 I.MX6ULL Mini（OpenWrt 25.12）外设驱动适配与实战项目总结
 
-> **文档说明**：本文档基于已完成 NAND 独立启动的 **ALIENTEK i.MX6ULL Mini + OpenWrt 25.12（Linux 6.12.120）** 基础系统（详见 [imx6ull_porting.md](./imx6ull_porting.md)），完整记录 **MPU6050 六轴传感器**、**1.54 寸 240×240 ST7789V SPI 彩屏** 的内核驱动适配、设备树配置、编译升级与实机验证过程，以及基于它们与板载 `KEY0` 构建的 **电子水平仪（`spirit-level`）**、**博朗风格桌面信息监控屏（`desk-monitor`）**、**复古荧光绿 3D 姿态立方体（`cube3d`）** 和 **星露谷物语风格 3D 恐龙跑酷游戏（`dino3d`）** 四个标准 OpenWrt 软件包的实现与编译验收全过程。
+> **文档说明**：本文档基于已完成 NAND 独立启动的 **ALIENTEK i.MX6ULL Mini + OpenWrt 25.12（Linux 6.12.120）** 基础系统（详见 [imx6ull_porting.md](./imx6ull_porting.md)），完整记录 **MPU6050 六轴传感器**、**1.54 寸 240×240 ST7789V SPI 彩屏**、**RTL8152B USB 网卡（WAN + LAN 双网口路由）** 的内核驱动与网络配置适配、编译升级与实机验证过程，以及基于它们与板载 `KEY0` 构建的 **电子水平仪（`spirit-level`）**、**博朗风格桌面信息监控屏（`desk-monitor`）**、**复古荧光绿 3D 姿态立方体（`cube3d`）** 和 **星露谷物语风格 3D 恐龙跑酷游戏（`dino3d`）** 四个标准 OpenWrt 软件包的实现与编译验收全过程。
 
 ---
 
@@ -13,7 +13,8 @@ flowchart LR
     MPU["MPU6050 6-Axis IMU<br/>(I2C1 @ 0x68)"] -->|I2C1 100kHz| K_IIO["Linux 6.12 IIO 驱动<br/>inv-mpu6050-i2c.ko"]
     K_IIO -->|"/sys/bus/iio/devices/iio:device0/"| APPS["OpenWrt 用户态应用<br/>1. spirit_level<br/>2. desk_monitor<br/>3. cube3d<br/>4. dino3d"]
     KEY0["板载 KEY0 / 蜂鸣器<br/>GPIO1_IO18 / GPIO5_IO01"] -->|"GPIO v2 cdev (/dev/gpiochip0)<br/>+ /sys/class/leds/alientek:beep"| APPS
-    PROC["Linux 系统遥测<br/>/proc/net/dev, /proc/meminfo<br/>/proc/stat, getifaddrs()"] --> APPS
+    USBNET["RTL8152B USB 网卡<br/>(USB_HOST / usbotg2)"] -->|"r8152.ko -> eth1 (WAN)<br/>ENET2 -> eth0 (LAN)"| PROC
+    PROC["Linux 网络路由与系统遥测<br/>firewall4 NAT / dnsmasq / /proc/*"] --> APPS
     APPS -->|"双缓冲整帧 pwrite()<br/>240x240 RGB565 (/dev/fb0)"| K_FB["Linux 6.12 FBTFT 驱动<br/>fb_st7789v.ko"]
     K_FB -->|"ECSPI3 24MHz (SPI Mode 0)"| TFT["1.54 寸 240x240 TFT<br/>ST7789V (8 针带 CS)"]
 ```
@@ -39,6 +40,8 @@ MPU6050 挂接在 `I2C1`（`i2c-0`），ST7789V 挂接在 `ECSPI3`（`spi2.0`）
 | **ST7789V** | `BLK` | `P4-10`（`GPIO_4`） | `GPIO1_IO04` | 背光控制（高电平亮，亦可直连 3.3V） |
 | **板载按键** | `KEY0` | 底板板载按键 | `GPIO1_IO18`（`UART1_CTS_B`） | 低电平有效，`dino3d` 运行期安全接管 |
 | **板载蜂鸣器** | `BEEP` | 底板有源蜂鸣器 | `GPIO5_IO01`（`SNVS_TAMPER1`） | `/sys/class/leds/alientek:beep`（可选音效） |
+| **RTL8152B** | USB Type-A | 底板 `USB_HOST` | `usbotg2`（EHCI Host） | `r8152.ko` -> `eth1`（WAN，DHCP/PPPoE） |
+| **板载网口** | RJ45 | 底板 `ENET2` | `fec2` + `LAN8720A` | `eth0`（`br-lan`，LAN `192.168.1.1/24`） |
 
 ---
 
@@ -415,7 +418,78 @@ dino3d
 
 ---
 
-## 七、Git 提交记录索引与一键复现指南
+## 七、RTL8152B USB 网卡适配与 WAN + LAN 双网口路由
+
+> 对应 Git Commit：`aa5262b8ca` — `imx: enable RTL8152 USB Ethernet and WAN+LAN dual-port config for ALIENTEK i.MX6ULL Mini`
+
+### 1. 架构与口序设计
+正点原子 i.MX6ULL Mini 仅自带 1 个百兆网口（`ENET2` / `LAN8720A`）。通过底板 `USB_HOST`（`usbotg2`，EHCI 2.0 Host）接入 **Realtek RTL8152B** USB 转百兆网口网卡，即可构建完整的双网口 OpenWrt 路由器：
+
+| 逻辑接口 | 网卡名 | 硬件端口 | 默认配置 |
+| :--- | :--- | :--- | :--- |
+| **LAN** | `eth0`（`br-lan`） | 板载网口（`fec2` / `LAN8720A`） | 静态 IP **`192.168.1.1/24`**，开启 `dnsmasq` DHCP 服务与 LuCI 后台 |
+| **WAN** | `eth1` | **RTL8152B**（插 `USB_HOST` Type-A 口） | DHCP 客户端（支持在 LuCI 切为 PPPoE 拨号），`firewall4` 自动启用 `lan → wan` NAT 转发 |
+
+> **口序稳定性说明**：板载 `fec2` 为内核内置驱动（启动约 1.8s 完成探测），`r8152.ko` 为可加载内核模块（启动约 15s 由 `kmodloader` 加载），因此无论上电前还是运行后热插拔 USB 网卡，板载网口始终固定为 `eth0`，RTL8152B 始终固定为 `eth1`，永不漂移。
+
+### 2. 代码改动明细
+
+#### (1) 默认预装 RTL8152 驱动：`target/linux/imx/image/cortexa7.mk`
+在 `Device/alientek_imx6ull-mini` 的 `DEVICE_PACKAGES` 中加入 `kmod-usb-net-rtl8152`（自动拉入 `r8152-firmware`、`kmod-mii`、`kmod-libphy`、`kmod-crypto-sha256`）：
+
+```makefile
+  DEVICE_PACKAGES := kmod-can kmod-can-flexcan kmod-can-raw kmod-leds-gpio \
+	kmod-gpio-button-hotplug kmod-usb-chipidea2 kmod-usb-storage \
+	kmod-usb-net-rtl8152 kobs-ng
+```
+
+#### (2) 板级默认双网口映射：`target/linux/imx/cortexa7/base-files/etc/board.d/02_network`
+```sh
+case "$board" in
+alientek,imx6ull-mini)
+	ucidef_set_interfaces_lan_wan "eth0" "eth1"
+	;;
+technexion,imx7d-pico-pi)
+	ucidef_set_interface_lan "eth0"
+	;;
+*)
+	ucidef_set_interfaces_lan_wan "eth0" "eth1"
+	;;
+esac
+```
+
+### 3. 编译打包与实机验证
+
+```bash
+cd /home/lixiang/imx6ull/openwrt
+rm -rf tmp
+echo "CONFIG_PACKAGE_kmod-usb-net-rtl8152=y" >> .config
+make defconfig
+make package/firmware/linux-firmware/compile target/linux/compile package/kernel/linux/compile package/base-files/compile -j8 V=s
+make package/install target/install -j8
+```
+
+编译产出：
+- 内核模块包：`bin/targets/imx/cortexa7/packages/kmod-usb-net-rtl8152-6.12.120-r1.apk`（45 KB，内含 101 KB `r8152.ko`）
+- 固件包：`bin/packages/arm_cortex-a7_neon-vfpv4/base/r8152-firmware-20261019-r3.apk`（11 KB，兼顾 RTL8153/RTL8156 升级扩展）
+- 在线升级镜像：`bin/targets/imx/cortexa7/openwrt-imx-cortexa7-alientek_imx6ull-mini-squashfs-sysupgrade.bin`（7.5 MB）
+
+使用 `sysupgrade -n`（全新套用双网口默认配置）升级后实机验证：
+- **内核驱动探测日志**（RTL8152B 芯片无需外部 `.fw` 固件，驱动自动跳过固件加载并上线）：
+  ```text
+  [   16.212090] usbcore: registered new device driver r8152-cfgselector
+  [   16.398571] r8152-cfgselector 1-1: reset high-speed USB device number 2 using ci_hdrc
+  [   16.731525] r8152 1-1:1.0: skip request firmware
+  [   16.772317] r8152 1-1:1.0 eth1: v1.12.13
+  [   16.776686] usbcore: registered new interface driver r8152
+  [   38.217170] r8152 1-1:1.0 eth1: carrier on
+  ```
+- **WAN 口状态与外网连通性**：`ubus call network.interface.wan status` 显示 `eth1` `up: true`，成功通过 DHCP 获取上级路由分配地址 `192.168.3.7/24`、默认网关与 DNS `192.168.3.1`；`ping -c 3 223.5.5.5` 延迟 **14.99 ms、0% 丢包**。
+- **LAN 口与 LuCI 验证**：下游终端接板载 `eth0` 后正常获取 `192.168.1.x` 地址并访问 `http://192.168.1.1` LuCI 管理页，系统内存占用仅 **38.43 MiB / 240.45 MiB (15%)**，NAND `/overlay` 剩余 **435.22 MiB**。
+
+---
+
+## 八、Git 提交记录索引与一键复现指南
 
 ### 1. 本阶段 Git 提交总览（分支 `alientek-imx6ull-mini`）
 
@@ -427,15 +501,17 @@ dino3d
 | `343cfce966` | 应用包 | `package/utils/desk-monitor/Makefile`<br/>`package/utils/desk-monitor/src/desk_monitor.c` | 博朗风格 4 页桌面监控屏（倾斜切页） |
 | `2ddc37970b` | 应用包 | `package/utils/cube3d/Makefile`<br/>`package/utils/cube3d/src/cube3d.c` | 复古荧光绿 CRT 3D 姿态立方体 |
 | `4a2800b816` | 应用包 | `package/utils/dino3d/Makefile`<br/>`package/utils/dino3d/src/dino3d.c` | 星露谷物语风格 3D 恐龙跑酷游戏（ST7789V + KEY0） |
+| `aa5262b8ca` | 网络/镜像 | `target/linux/imx/image/cortexa7.mk`<br/>`target/linux/imx/cortexa7/base-files/etc/board.d/02_network` | 默认内置 `kmod-usb-net-rtl8152` 并启用 `eth0=LAN / eth1=WAN` 双网口 |
 
 ### 2. 一键将全部驱动与四个应用编入固件
 
-若需在新固件中一次性预装全部驱动与四个演示程序（无需单独 `scp`）：
+若需在新固件中一次性预装全部驱动（含 RTL8152B 双网口默认配置）与四个演示程序（无需单独 `scp`）：
 
 ```bash
 cd /home/lixiang/imx6ull/openwrt
 rm -rf tmp
 cat >> .config << 'EOF'
+CONFIG_PACKAGE_kmod-usb-net-rtl8152=y
 CONFIG_PACKAGE_kmod-iio-inv-mpu6050-i2c=y
 CONFIG_PACKAGE_kmod-fb-tft-st7789v=y
 CONFIG_PACKAGE_spirit-level=y
