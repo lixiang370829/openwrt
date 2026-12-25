@@ -1,6 +1,6 @@
 # 正点原子 I.MX6ULL Mini（OpenWrt 25.12）外设驱动适配与实战项目总结
 
-> **文档说明**：本文档基于已完成 NAND 独立启动的 **ALIENTEK i.MX6ULL Mini + OpenWrt 25.12（Linux 6.12.120）** 基础系统（详见 [imx6ull_porting.md](./imx6ull_porting.md)），完整记录 **MPU6050 六轴传感器**、**1.54 寸 240×240 ST7789V SPI 彩屏**、**RTL8152B USB 网卡（WAN + LAN 双网口路由）** 的内核驱动与网络配置适配、编译升级与实机验证过程，以及基于它们与板载 `KEY0` 构建的 **电子水平仪（`spirit-level`）**、**博朗风格桌面信息监控屏（`desk-monitor`）**、**复古荧光绿 3D 姿态立方体（`cube3d`）** 和 **星露谷物语风格 3D 恐龙跑酷游戏（`dino3d`）** 四个标准 OpenWrt 软件包的实现与编译验收全过程。
+> **文档说明**：本文档基于已完成 NAND 独立启动的 **ALIENTEK i.MX6ULL Mini + OpenWrt 25.12（Linux 6.12.120）** 基础系统（详见 [imx6ull_porting.md](./imx6ull_porting.md)），完整记录 **MPU6050 六轴传感器**、**1.54 寸 240×240 ST7789V SPI 彩屏**、**RTL8152B USB 网卡（WAN + LAN 双网口路由）** 以及 **SoC 动态调频（792 MHz CPUFreq）与真实片内 CPU 温度（`imx_thermal`）** 的内核驱动与配置适配、编译升级与实机验证过程，以及基于它们与板载 `KEY0` 构建的 **电子水平仪（`spirit-level`）**、**博朗风格桌面信息监控屏（`desk-monitor`）**、**复古荧光绿 3D 姿态立方体（`cube3d`）** 和 **星露谷物语风格 3D 恐龙跑酷游戏（`dino3d`）** 四个标准 OpenWrt 软件包的实现与编译验收全过程。
 
 ---
 
@@ -310,7 +310,7 @@ make package/utils/spirit-level/compile CONFIG_PACKAGE_spirit-level=m V=s
   - 左右倾斜超过 **±28°** 并持续 `≥140ms` 触发翻页（同时底部状态栏闪烁 `NEXT >>` / `<< PREV` 提示与实时倾角指示条）；
   - 翻页后进入锁定态，必须回正到 **±12° 以内** 才解除锁定，彻底杜绝单次倾斜连翻多页。
 
-> **关于 CPU 温度探测的架构处理**：核查内核日志发现此前 `imx_thermal` 出现 `deferred probe pending: failed to register cpufreq cooling device`（因默认内核配置未开启 `CONFIG_ARM_IMX6Q_CPUFREQ`）。因此 `desk_monitor.c` 设计为**优先自动扫描 `/sys/class/thermal/thermal_zone*/temp` 与 `/sys/class/hwmon/`**；当内核暂未注册温度节点时无缝回退读取 MPU6050 实时温度并标注 `ENV TEMP`。后续只要在 `config-default` 启用 `CONFIG_ARM_IMX6Q_CPUFREQ=y`，程序无需修改即可自动切回 SoC CPU 温度。
+> **关于 CPU 温度探测的架构处理**：早期内核因默认未开启 `CONFIG_ARM_IMX6Q_CPUFREQ` 导致 `imx_thermal` 延迟探测失败（`failed to register cpufreq cooling device`）。`desk_monitor.c` 设计为**优先自动扫描 `/sys/class/thermal/thermal_zone*/temp` 与 `/sys/class/hwmon/`**，缺失时自动回退读取 MPU6050 温度并标注 `ENV TEMP`。随着第八章在 `config-default` 中启用 `CONFIG_ARM_IMX6Q_CPUFREQ=y` 与 `CONFIG_THERMAL_HWMON=y`，`desk_monitor` 无需重新编译即可自动显示真实 SoC CPU 温度。
 
 ### 2. 编译打包与运行验证
 
@@ -489,7 +489,57 @@ make package/install target/install -j8
 
 ---
 
-## 八、Git 提交记录索引与一键复现指南
+## 八、SoC 动态调频（CPUFreq 792 MHz）与真实 CPU 温度（`imx_thermal`）
+
+> 对应 Git Commit：`40c30e046f` — `imx: enable i.MX6UL/ULL CPUFreq and thermal hwmon in cortexa7 kernel config`
+
+### 1. 根因分析
+- OpenWrt 的 `target/linux/imx/config-6.12` 已内置 `CONFIG_CPU_FREQ=y`、6 种调频策略（`performance` / `schedutil` / `ondemand` / `powersave` / `conservative` / `userspace`）、`CONFIG_IMX_THERMAL=y`、`CONFIG_NVMEM_IMX_OCOTP=y` 与 `CONFIG_REGULATOR_ANATOP=y`；
+- 但 `target/linux/imx/cortexa7/config-default` 仅启用了 i.MX7D 使用的 `CONFIG_ARM_IMX_CPUFREQ_DT=y`，未启用 i.MX6UL/i.MX6ULL 专用的 `CONFIG_ARM_IMX6Q_CPUFREQ=y`，导致：
+  1. CPU 停留在 U-Boot 启动时的 `396 MHz`，未释放 `MCIMX6Y2CVM08AB` 的 `792 MHz` 额定主频；
+  2. `imx_thermal` 因找不到 cpufreq cooling device 一直处于 `deferred probe`，`/sys/class/thermal/thermal_zone0` 无法注册。
+- 经核查 `imx6ull.dtsi` 与 `imx6ul.dtsi`，`&cpu0` 已内置 `198 / 396 / 528 / 792 / 900 MHz` OPP 表（由 `ocotp` 的 `cpu_speed_grade` 熔丝自动裁剪至芯片标称的 `792 MHz`），且由芯片内部 ANATOP LDO（`reg_arm` / `reg_soc`）独立稳压，无需外部 PMIC。
+
+### 2. 代码改动：`target/linux/imx/cortexa7/config-default`
+
+```kconfig
+CONFIG_ARM_IMX6Q_CPUFREQ=y
+CONFIG_THERMAL_HWMON=y
+```
+- `CONFIG_ARM_IMX6Q_CPUFREQ=y`：同时触发 `arch/arm/mach-imx/mach-imx6ul.c` 注册 `imx6q-cpufreq` 平台设备与编译 `drivers/cpufreq/imx6q-cpufreq.c`，解锁 `198 / 396 / 528 / 792 MHz` 四档调频并激活 `imx_thermal`；
+- `CONFIG_THERMAL_HWMON=y`：同步将 `thermal_zone0` 暴露为 `/sys/class/hwmon/hwmon0/temp1_input`，便于 `desk_monitor` 及 LuCI 监控插件读取。
+
+### 3. 编译升级与验证命令
+
+```bash
+cd /home/lixiang/imx6ull/openwrt
+make target/linux/compile package/kernel/linux/compile -j8 V=s
+make package/install target/install -j8
+```
+
+> 因修改了内核配置会导致 `vermagic` 变化，必须同步执行 `package/kernel/linux/compile` 与 `package/install target/install` 重新生成完整 `sysupgrade.bin` 并刷入，保证所有 `.ko` 模块版本一致。
+
+保留现有双网口配置在线升级：
+```sh
+sysupgrade /tmp/openwrt-imx-cortexa7-alientek_imx6ull-mini-squashfs-sysupgrade.bin
+```
+
+重启后验证调频与真实芯片温度：
+```sh
+cat /sys/devices/system/cpu/cpufreq/policy0/scaling_available_frequencies
+cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq
+cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor
+cat /sys/class/thermal/thermal_zone0/type
+cat /sys/class/thermal/thermal_zone0/temp
+cat /sys/class/hwmon/hwmon0/temp1_input
+
+# 可选：切换为按负载动态调频（默认 performance = 792 MHz）
+echo schedutil > /sys/devices/system/cpu/cpufreq/policy0/scaling_governor
+```
+
+---
+
+## 九、Git 提交记录索引与一键复现指南
 
 ### 1. 本阶段 Git 提交总览（分支 `alientek-imx6ull-mini`）
 
@@ -502,6 +552,7 @@ make package/install target/install -j8
 | `2ddc37970b` | 应用包 | `package/utils/cube3d/Makefile`<br/>`package/utils/cube3d/src/cube3d.c` | 复古荧光绿 CRT 3D 姿态立方体 |
 | `4a2800b816` | 应用包 | `package/utils/dino3d/Makefile`<br/>`package/utils/dino3d/src/dino3d.c` | 星露谷物语风格 3D 恐龙跑酷游戏（ST7789V + KEY0） |
 | `aa5262b8ca` | 网络/镜像 | `target/linux/imx/image/cortexa7.mk`<br/>`target/linux/imx/cortexa7/base-files/etc/board.d/02_network` | 默认内置 `kmod-usb-net-rtl8152` 并启用 `eth0=LAN / eth1=WAN` 双网口 |
+| `40c30e046f` | 内核配置 | `target/linux/imx/cortexa7/config-default` | 开启 `CONFIG_ARM_IMX6Q_CPUFREQ`（792 MHz 调频）与 `CONFIG_THERMAL_HWMON`（真 CPU 温度） |
 
 ### 2. 一键将全部驱动与四个应用编入固件
 
