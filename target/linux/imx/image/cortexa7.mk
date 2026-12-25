@@ -29,7 +29,8 @@ define Device/alientek_imx6ull-mini
   UBOOT := mx6ull_alientek_mini
   DEVICE_DTS := imx6ull-alientek-mini
   DEVICE_PACKAGES := kmod-can kmod-can-flexcan kmod-can-raw kmod-leds-gpio \
-	kmod-gpio-button-hotplug kmod-usb-chipidea2 kmod-usb-storage kobs-ng
+	kmod-gpio-button-hotplug kmod-usb-chipidea2 kmod-usb-storage \
+	kmod-usb-net-rtl8152 kobs-ng
   KERNEL := kernel-bin | fit none $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb
   DEVICE_DTS_LOADADDR := 0x83000000
   KERNEL_IN_UBI := 1
