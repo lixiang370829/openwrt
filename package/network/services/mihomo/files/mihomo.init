@@ -1,0 +1,66 @@
+#!/bin/sh /etc/rc.common
+
+USE_PROCD=1
+START=99
+STOP=10
+
+PROG="/usr/bin/mihomo"
+TPROXY_HELPER="/usr/libexec/mihomo-tproxy.sh"
+
+start_service() {
+	local enabled workdir config_file gomemlimit gogc
+
+	config_load mihomo
+	config_get_bool enabled config enabled 0
+	config_get workdir config workdir "/etc/mihomo"
+	config_get config_file config config_file "/etc/mihomo/config.yaml"
+	config_get gomemlimit config gomemlimit "110MiB"
+	config_get gogc config gogc "50"
+
+	if [ "$enabled" != "1" ]; then
+		"$TPROXY_HELPER" stop
+		return 0
+	fi
+
+	if [ ! -f "$config_file" ]; then
+		logger -t mihomo -p daemon.err "Config file not found: $config_file"
+		"$TPROXY_HELPER" stop
+		return 1
+	fi
+
+	# 启动前先校验配置，避免错误配置导致断网
+	if ! GOMEMLIMIT="$gomemlimit" GOGC="$gogc" SKIP_SAFE_PATH_CHECK="1" \
+		"$PROG" -t -d "$workdir" -f "$config_file" >/tmp/mihomo-check.log 2>&1; then
+		logger -t mihomo -p daemon.err "Config validation failed; see /tmp/mihomo-check.log"
+		"$TPROXY_HELPER" stop
+		return 1
+	fi
+
+	procd_open_instance mihomo
+	procd_set_param command "$PROG" -d "$workdir" -f "$config_file"
+	procd_set_param env \
+		GOMEMLIMIT="$gomemlimit" \
+		GOGC="$gogc" \
+		TZ="CST-8" \
+		SKIP_SAFE_PATH_CHECK="1"
+	procd_set_param limits nofile="65536 65536"
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+
+	"$TPROXY_HELPER" start
+}
+
+stop_service() {
+	"$TPROXY_HELPER" stop
+}
+
+reload_service() {
+	stop
+	start
+}
+
+service_triggers() {
+	procd_add_reload_trigger "mihomo"
+}

@@ -1,0 +1,90 @@
+# ALIENTEK i.MX6ULL Mini (256 MiB RAM, 792 MHz Cortex-A7)
+# mihomo 透明代理 (nftables TProxy + Fake-IP + metacubexd) 默认配置
+#
+# 快速导入订阅:
+#   mihomo-ctl set-sub "你的订阅链接"
+# 访问 Web 管理面板:
+#   http://192.168.1.1:9090/ui
+
+mixed-port: 7890
+tproxy-port: 7894
+allow-lan: true
+bind-address: "*"
+mode: rule
+log-level: warning
+ipv6: false
+unified-delay: true
+tcp-concurrent: false
+find-process-mode: off
+keep-alive-idle: 600
+keep-alive-interval: 30
+
+# 必须与 /etc/config/mihomo 中的 routing_mark 一致，防止透明代理回环
+routing-mark: 255
+
+# metacubexd 本地 Web UI
+external-controller: 0.0.0.0:9090
+external-ui: /etc/mihomo/ui
+secret: ""
+
+profile:
+  store-selected: true
+  store-fake-ip: true
+
+# 256 MiB 内存优化：关闭重型 geodata-mode
+geodata-mode: false
+geo-auto-update: false
+geox-url:
+  mmdb: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb"
+  geoip: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"
+  geosite: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
+
+dns:
+  enable: true
+  listen: 0.0.0.0:1053
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter:
+    - "*.lan"
+    - "*.local"
+    - "localhost.ptlogin2.qq.com"
+    - "time.*.com"
+    - "time.*.gov"
+    - "time.*.edu.cn"
+    - "time.*.apple.com"
+    - "ntp.*.com"
+    - "+.ntp.org.cn"
+    - "+.pool.ntp.org"
+    - "dns.msftncsi.com"
+    - "www.msftncsi.com"
+    - "www.msftconnecttest.com"
+    - "+.weixin.qq.com"
+    - "+.qq.com"
+    - "+.tencent.com"
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  fallback:
+    - https://dns.alidns.com/dns-query
+    - https://doh.pub/dns-query
+  fallback-filter:
+    geoip: false
+
+proxies: []
+
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies:
+      - DIRECT
+
+rules:
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - MATCH,PROXY
