@@ -1,6 +1,6 @@
 # 正点原子 I.MX6ULL Mini（OpenWrt 25.12）外设驱动适配与实战项目总结
 
-> **文档说明**：本文档基于已完成 NAND 独立启动的 **ALIENTEK i.MX6ULL Mini + OpenWrt 25.12（Linux 6.12.120）** 基础系统（详见 [imx6ull_porting.md](./imx6ull_porting.md)），完整记录 **MPU6050 六轴传感器**、**1.54 寸 240×240 ST7789V SPI 彩屏**、**RTL8152B USB 网卡（WAN + LAN 双网口路由）** 以及 **SoC 动态调频（792 MHz CPUFreq）与真实片内 CPU 温度（`imx_thermal`）** 的内核驱动与配置适配、编译升级与实机验证过程，以及基于它们与板载 `KEY0` 构建的 **电子水平仪（`spirit-level`）**、**博朗风格桌面信息监控屏（`desk-monitor`）**、**复古荧光绿 3D 姿态立方体（`cube3d`）** 和 **星露谷物语风格 3D 恐龙跑酷游戏（`dino3d`）** 四个标准 OpenWrt 软件包的实现与编译验收全过程。
+> **文档说明**：本文档基于已完成 NAND 独立启动的 **ALIENTEK i.MX6ULL Mini + OpenWrt 25.12（Linux 6.12.120）** 基础系统（详见 [imx6ull_porting.md](./imx6ull_porting.md)），完整记录 **MPU6050 六轴传感器**、**1.54 寸 240×240 ST7789V SPI 彩屏**、**RTL8152B USB 网卡（WAN + LAN 双网口路由）**、**SoC 动态调频（792 MHz CPUFreq）与真实片内 CPU 温度（`imx_thermal`）** 以及 **裸跑 `mihomo` + `procd` + `nftables` TProxy + 离线 `metacubexd` 透明代理** 的驱动/软件包适配、编译升级与实机验证过程，以及基于外设与板载 `KEY0` 构建的 **电子水平仪（`spirit-level`）**、**博朗风格桌面信息监控屏（`desk-monitor`）**、**复古荧光绿 3D 姿态立方体（`cube3d`）** 和 **星露谷物语风格 3D 恐龙跑酷游戏（`dino3d`）** 四个标准 OpenWrt 软件包的实现与编译验收全过程。
 
 ---
 
@@ -539,7 +539,123 @@ echo schedutil > /sys/devices/system/cpu/cpufreq/policy0/scaling_governor
 
 ---
 
-## 九、Git 提交记录索引与一键复现指南
+## 九、裸跑 `mihomo` + `procd` + `nftables` TProxy + 离线 `metacubexd` 透明代理
+
+> 对应 Git Commit：`4ef8bebc2d` — `package/network/services: add mihomo core with nftables TProxy and metacubexd UI`
+
+### 1. 硬件约束与方案选型
+
+针对正点原子 i.MX6ULL Mini（单核 Cortex-A7 792 MHz NEON/VFPv4、`256 MiB` DDR3L 内存、`512 MiB` SLC NAND、`435 MiB` 可用 `/overlay`、OpenWrt 25.12 `fw4/nftables` + `apk`）选择最轻量的原生透明代理方案：
+
+- **内核选型**：官方预编译 **`mihomo v1.19.36` (`linux-armv7`)** 静态 Go 可执行文件，原生运行于 ARMv7 硬浮点，不经过 UPX 加壳（利用 SquashFS 按需分页 `mmap`，避免常驻解压吃光 256 MiB RAM）；
+- **前端面板**：内置离线 **`metacubexd v1.281.1`** 到 `/etc/mihomo/ui`，局域网直连 `http://192.168.1.1:9090/ui` 管理节点与日志，无需依赖外网 CDN 或重型 LuCI 插件；
+- **依赖精简**：仅依赖 `+ca-bundle +kmod-nft-tproxy +kmod-nft-socket +kmod-inet-diag +ip-tiny +curl`，用 `ip-tiny` 替代 `ip-full` 以保留完整 `ip rule` / `ip route` 策略路由能力的同时剔除目标固件中冗余的 `libbpf` / `elfutils` / `bzip2`；
+- **低内存与防断网保护**：
+  - `procd` 启动环境注入 `GOMEMLIMIT=110MiB` 与 `GOGC=50`，并将 `find-process-mode: off`、`geodata-mode: false`、`tcp-concurrent: false`、`ipv6: false` 作为默认调优项；
+  - 启动前自动执行 `mihomo -t` 校验配置，校验失败时自动撤销 TProxy 与恢复 `dnsmasq`，杜绝错误配置导致整网失联。
+
+### 2. 软件包结构：`package/network/services/mihomo/`
+
+```text
+package/network/services/mihomo/
+├── Makefile                    # 打包官方 mihomo-linux-armv7 + metacubexd，禁用 GNU strip，声明 conffiles
+└── files/
+    ├── mihomo.config           # /etc/config/mihomo (UCI 配置：开关、端口、mark、GOMEMLIMIT、block_quic 等)
+    ├── mihomo.init             # /etc/init.d/mihomo (procd 守护、配置预检、S99 开机自启)
+    ├── mihomo-tproxy.sh        # /usr/libexec/mihomo-tproxy.sh (独立 table inet mihomo + 策略路由 + dnsmasq 联动)
+    ├── mihomo-ctl              # /usr/bin/mihomo-ctl (status / set-sub / update-sub / test / logs / start|stop|restart)
+    └── config.yaml             # /etc/mihomo/config.yaml (低内存 TProxy + Fake-IP + DIRECT 兜底模板)
+```
+
+### 3. `nftables` TProxy 与 DNS 流量链路设计
+
+- **独立表隔离**：全部规则置于独立的 `table inet mihomo`，与 OpenWrt `fw4` 的 `table inet fw4` 互不干扰，防火墙重载不会冲掉代理规则；
+- **防回环机制**：`mihomo` 配置 `routing-mark: 255`（`0xff`），`prerouting` 与 `output` 链均在最前放行 `meta mark 255`；
+- **策略路由**：
+  ```sh
+  ip rule add fwmark 1 lookup 100 pref 100
+  ip route add local 0.0.0.0/0 dev lo table 100
+  ```
+- **核心链职责**：
+  1. `chain dstnat`（`priority dstnat`）：劫持 LAN 客户端发往外部（非路由器本机）的 TCP/UDP 53 端口 DNS 请求并重定向至 `mihomo` DNS（`:1053`）；
+  2. `chain prerouting`（`priority mangle`）：
+     - 放行 `meta mark 255`；
+     - 已建立的 TCP 透明代理连接通过 `socket transparent 1` 直接打标 `0x1` 送往本地透明 socket；
+     - 来自 `lo` 且标记 `0x1` 的路由器本机回环流量直接 `tproxy ip to :7894`；
+     - 放行非 LAN 接口、非 TCP/UDP、目的为路由器本机/广播/组播、端口 53（交给 `dstnat`）及 `@reserved_ip` 私有网段（**不含 `198.18.0.0/15` Fake-IP**）；
+     - 其余发往公网及 Fake-IP 的流量全部 `tproxy ip to :7894 meta mark set 1 accept`；
+  3. `chain output`（`priority mangle`，`proxy_router=1` 时启用）：放行 `meta mark 255`、DHCP `67/68` 与本地/保留网段，对其余出站 TCP/UDP 打标 `0x1` 经 `table 100` 重路由至 `lo` 进入 `prerouting` TProxy；
+- **DNS 联动**：启动时自动将 `dhcp.@dnsmasq[0]` 切换为 `noresolv=1`、`cachesize=0`、`server=127.0.0.1#1053`（保留 `.lan` 本地域名解析），服务停止时自动从 `/var/run/mihomo_dnsmasq.bak` 还原原始 `dnsmasq` 配置。
+
+### 4. 编译、升级与实机验证
+
+#### (1) 编译打包
+```bash
+cd /home/lixiang/imx6ull/openwrt
+rm -f tmp/.packagedeps tmp/.packageinfo
+echo 'CONFIG_PACKAGE_mihomo=y' >> .config
+make defconfig
+make download -j4
+make target/linux/compile package/compile -j8
+make package/install target/install -j4
+```
+生成完整升级固件 `bin/targets/imx/cortexa7/openwrt-imx-cortexa7-alientek_imx6ull-mini-squashfs-sysupgrade.bin`（约 `27 MB`）及独立包 `bin/packages/arm_cortex-a7_neon-vfpv4/base/mihomo-1.19.36-r1.apk`（约 `25 MB`）。
+
+#### (2) 上板在线升级
+```bash
+# 在 WSL 终端上传固件
+scp -O /home/lixiang/imx6ull/openwrt/bin/targets/imx/cortexa7/openwrt-imx-cortexa7-alientek_imx6ull-mini-squashfs-sysupgrade.bin root@192.168.1.1:/tmp/
+```
+```sh
+# 在开发板串口/SSH 执行在线升级
+sysupgrade /tmp/openwrt-imx-cortexa7-alientek_imx6ull-mini-squashfs-sysupgrade.bin
+```
+
+#### (3) 实机验收输出
+开机自启后运行 `mihomo-ctl status` 实测全部通过：
+```text
+=== Process & Memory ===
+PID: 3607
+Name:   mihomo
+VmSize:   631592 kB
+VmRSS:     56612 kB
+Threads:        8
+
+=== Listening Ports ===
+tcp  :::7890 / :::7894 / :::1053 / :::9090  LISTEN  3607/mihomo
+udp  :::7890 / :::7894 / :::1053                    3607/mihomo
+
+=== Policy Routing ===
+100:    from all fwmark 0x1 lookup 100
+local default dev lo scope host
+
+=== nftables (table inet mihomo) ===
+table inet mihomo { set reserved_ip ... chain dstnat ... chain prerouting ... chain output ... }
+
+=== Web UI ===
+metacubexd: http://192.168.1.1:9090/ui
+```
+
+#### (4) 日常运维与调优常用命令
+```sh
+# 1) 一键导入订阅（自动生成低内存 proxy-providers 配置并校验后重启）
+mihomo-ctl set-sub "你的订阅链接"
+
+# 2) 查看运行状态 / 校验配置 / 查看日志
+mihomo-ctl status
+mihomo-ctl test
+mihomo-ctl logs
+
+# 3) 可选：屏蔽 QUIC (UDP 443) 迫使浏览器回退 TCP，显著降低单核 CPU 占用
+uci set mihomo.config.block_quic='1' && uci commit mihomo && mihomo-ctl restart
+
+# 4) 停用透明代理并自动恢复原网络/DNS
+mihomo-ctl stop
+```
+
+---
+
+## 十、Git 提交记录索引与一键复现指南
 
 ### 1. 本阶段 Git 提交总览（分支 `alientek-imx6ull-mini`）
 
@@ -553,10 +669,11 @@ echo schedutil > /sys/devices/system/cpu/cpufreq/policy0/scaling_governor
 | `4a2800b816` | 应用包 | `package/utils/dino3d/Makefile`<br/>`package/utils/dino3d/src/dino3d.c` | 星露谷物语风格 3D 恐龙跑酷游戏（ST7789V + KEY0） |
 | `aa5262b8ca` | 网络/镜像 | `target/linux/imx/image/cortexa7.mk`<br/>`target/linux/imx/cortexa7/base-files/etc/board.d/02_network` | 默认内置 `kmod-usb-net-rtl8152` 并启用 `eth0=LAN / eth1=WAN` 双网口 |
 | `40c30e046f` | 内核配置 | `target/linux/imx/cortexa7/config-default` | 开启 `CONFIG_ARM_IMX6Q_CPUFREQ`（792 MHz 调频）与 `CONFIG_THERMAL_HWMON`（真 CPU 温度） |
+| `4ef8bebc2d` | 代理服务 | `package/network/services/mihomo/*` | 集成 `mihomo v1.19.36` + 离线 `metacubexd` + `procd` 低内存守护 + `nftables` TProxy 透明代理 |
 
-### 2. 一键将全部驱动与四个应用编入固件
+### 2. 一键将全部驱动、应用与透明代理编入固件
 
-若需在新固件中一次性预装全部驱动（含 RTL8152B 双网口默认配置）与四个演示程序（无需单独 `scp`）：
+若需在新固件中一次性预装全部驱动（含 RTL8152B 双网口默认配置）、四个演示程序以及 `mihomo` 透明代理（无需单独 `scp`）：
 
 ```bash
 cd /home/lixiang/imx6ull/openwrt
@@ -569,9 +686,10 @@ CONFIG_PACKAGE_spirit-level=y
 CONFIG_PACKAGE_desk-monitor=y
 CONFIG_PACKAGE_cube3d=y
 CONFIG_PACKAGE_dino3d=y
+CONFIG_PACKAGE_mihomo=y
 EOF
 make defconfig
 make -j8
 ```
 
-刷写或 `sysupgrade` 升级后，系统即自带 `/usr/bin/spirit_level`、`/usr/bin/desk_monitor`、`/usr/bin/cube3d`、`/usr/bin/dino3d`，随时可以直接运行或通过 `/etc/init.d/` 注册为开机自启服务。
+刷写或 `sysupgrade` 升级后，系统即自带 `/usr/bin/spirit_level`、`/usr/bin/desk_monitor`、`/usr/bin/cube3d`、`/usr/bin/dino3d` 与开机自启的 `mihomo` + `metacubexd` 透明代理服务。
